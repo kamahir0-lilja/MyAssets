@@ -108,19 +108,28 @@ namespace Lilja.MyAssets.Editor
                 throw new ArgumentNullException(nameof(query));
             }
 
-            _activeSearchQuery = query;
-            _activeSearchTask = _currentBackend.SearchPurchasesAsync(query, CancellationToken.None);
-
-            if (_activeSearchTask.IsCompleted)
+            if (_activeSearchTask is { IsCompleted: false })
             {
-                return GetLastPurchaseSearchStatus();
+                return MyAssetsSearchResult.Failure(query, "SEARCH_BUSY",
+                    "Another search is running. Check myassets_search_status before retrying.");
             }
 
-            return MyAssetsSearchResult.Failure(
-                query,
-                "SEARCH_IN_PROGRESS",
-                "Purchase search is in progress on the Unity Editor main thread. Poll status with GetLastPurchaseSearchStatus or 'myassets_search_status'.",
-                state: "in_progress");
+            _activeSearchQuery = query;
+            _activeSearchTask = SearchWithDeadline(query, TimeSpan.FromSeconds(60));
+            return GetLastPurchaseSearchStatus();
+        }
+
+        internal static async Task<MyAssetsSearchResult> SearchWithDeadline(MyAssetsQuery query, TimeSpan timeout)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            try
+            {
+                return await SearchPurchasesAsync(query, deadline.Token);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                return MyAssetsSearchResult.Failure(query, "SEARCH_TIMEOUT", "Purchase search timed out.");
+            }
         }
 
         /// <summary>

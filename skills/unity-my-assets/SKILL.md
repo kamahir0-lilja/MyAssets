@@ -1,129 +1,40 @@
 ---
 name: unity-my-assets
-description: Search, download, inspect, and import purchased Unity Asset Store packages (My Assets / .unitypackage) via Unity CLI (com.unity.pipeline) and MyAssets commands.
+description: Search owned Unity Asset Store products in My Assets, retrieve complete product packages, or monitor and cancel their downloads. Excludes individual media, UPM management, and standalone local imports.
 ---
 
-# unity-my-assets
+# Unity My Assets
 
-## 目的
+購入済み製品を丸ごと取得するときに使う。個別素材は Asset Library、UPM は Package Manager、手元のファイルの検査は `unity assets inspect` へ。製品取得の前に個別素材を検索する必要はない。
 
-AI エージェントが Unity CLI（`unity command`）および `com.kamahir0.my-assets` パッケージ経由で、購入済み Unity Asset Store パッケージ（My Assets）の診断、検索、ダウンロード、ローカルキャッシュ確認、およびプロジェクトへの非対話インポートを自動化するための手順。
+## 必要な環境だけ用意する
 
-## 発動トリガー
+- 取得依頼では指定パスや既知の Asset Store-5.x キャッシュを先に確認する。製品・希望版が一致し、検査が通れば再取得を省く。購入履歴の照会にはオンライン検索を使う。
+- 対象プロジェクトのルートで実行する。既存 Editor の PID とパスを記録する。取得だけなら既存の検証用プロジェクトを優先する。
+- 接続済みなら `unity command --project-path . --query myassets` で登録を確認する。未接続時は manifest と埋め込みパッケージを調べる。CLI 操作に不足する依存だけ追加する。
+  - Pipeline は `unity pipeline install --project-path . --version 1.0.1 --no-skill`。既存の互換版を維持する。
+  - MyAssets は UPM の Git URL `https://github.com/kamahir0-lilja/MyAssets.git?path=/Packages/com.kamahir0.my-assets#v0.2.0` で導入する。既存の互換版やローカル依存は維持する。
+- 必要時に Hub と通常の Editor を起動し（batchmode では未ログインの場合あり）、`unity status --project-path . --until-ready --timeout 180` で接続を待つ。同じ Editor で完了まで実行する。
 
-次のようなユーザーの要求時に本スキルを使用する:
+## CLI 1.3 / Pipeline 1.0.1
 
-- 「購入した Asset Store のアセット（例: DOTween, Odin, Bakery 等）をこのプロジェクトに入れて」
-- 「Asset Store の購入済みアセット（My Assets）を検索して」
-- 「ローカルにキャッシュされている `.unitypackage` を一覧表示して」
-- 「Asset Store パッケージのダウンロード進捗を確認 / 中断して」
-- 「`.unitypackage` ファイルを直接プロジェクトにインポートして」
+以下の関数で対象と出力を固定する。引数は `--` の後に渡す。各段階で必要な行だけ実行する。
 
-> **注意**: 公式の `unity-package-management` スキルは UPM（`com.unity.*` や git URL / scoped registry）用です。Asset Store で購入した `.unitypackage` の管理には本スキル（`myassets_*` コマンド群）を使用します。
-
-## 前提条件とセットアップ
-
-対象の Unity プロジェクトで `myassets_*` CLI コマンドを使用するには、以下の 2 つが必要です:
-1. `com.unity.pipeline`（Unity CLI コマンド実行用）
-2. `com.kamahir0.my-assets`（My Assets ブリッジ & CLI アダプター）
-
-### 1. コマンド利用可能確認
-
-プロジェクトのルートで以下を実行し、`myassets_diagnose` が登録されているか確認する:
-
-```bash
-unity cmd list
+```sh
+ma() { local op="$1"; shift; unity command --project-path . --format json "myassets_$op" "$@"; }
+ma diagnose
+ma cache_list -- --query "$name"
+ma search -- --query "$name" --offset 0 --limit 25
+ma search_status
+ma download -- --id "$id"
+ma status -- --id "$id"
+ma abort -- --id "$id"
+ma import -- --id "$id"
 ```
 
-### 2. 未導入時の自動セットアップ手順
-
-もし `myassets_*` コマンドが存在しない場合は、プロジェクトへ導入する:
-
-1. **`com.unity.pipeline` の導入**:
-   ```bash
-   unity pipeline install --project-path .
-   ```
-2. **`com.kamahir0.my-assets` の UPM 追加**:
-   `Packages/manifest.json` の `dependencies` に以下を追加する:
-   ```json
-   "com.kamahir0.my-assets": "https://github.com/kamahir0-lilja/MyAssets.git?path=/Packages/com.kamahir0.my-assets"
-   ```
-
-## 基本ワークフロー
-
-### Step 1: 診断（ログイン状態とキャッシュ確認）
-
-まず `myassets_diagnose` を実行して、内部 API の互換性、Unity アカウントのログイン状態、ローカルキャッシュディレクトリを確認する:
-
-```bash
-unity cmd run myassets_diagnose
-```
-
-- `isCompatible`: `true` であることを確認。
-- `isUserLoggedIn`: `true` であればオンライン検索・ダウンロードが可能。`false` の場合はオンライン API は使えないため、ローカルキャッシュ走査（Step 2）のみ行うか、ユーザーに Unity Hub / エディタからのログインを案内する。
-
-### Step 2: キャッシュ済みアセットの確認（オフライン対応）
-
-すでにローカルディスクにダウンロードされている `.unitypackage` を探す場合（未ログイン時でも動作）:
-
-```bash
-unity cmd run myassets_cache_list --query "<キーワードまたは製品ID>"
-```
-
-- 返却される `items` の `fileExists: true` かつ `packagePath` が存在すれば、ダウンロード不要で即座に Step 4 のインポートを実行可能。
-
-### Step 3: 購入済み My Assets の検索（要ログイン）
-
-ユーザーの購入済みアセット一覧から検索する:
-
-```bash
-unity cmd run myassets_search --query "<アセット名>" --offset 0 --limit 25
-```
-
-- レスポンスの `state` が `"completed"` の場合、`items` に検索結果（`productId`, `displayName`, `isDownloaded`, `localVersion` など）が含まれる。
-- もし `state` が `"in_progress"` と返ってきた場合は、メインスレッドでの非同期取得中であるため、1〜2 秒待ってからステータス確認コマンドを実行する:
-  ```bash
-  unity cmd run myassets_search_status
-  ```
-
-### Step 4: ダウンロードと進捗確認
-
-対象アセットの `productId` を指定してダウンロードを開始する:
-
-```bash
-unity cmd run myassets_download --id <productId>
-```
-
-ダウンロードの進捗ポーリング:
-```bash
-unity cmd run myassets_status --id <productId>
-```
-
-- `progress`: 0.0 〜 1.0
-- `isCachedOnDisk`: `true` になればダウンロード完了。
-- 中断が必要な場合:
-  ```bash
-  unity cmd run myassets_abort --id <productId>
-  ```
-
-### Step 5: プロジェクトへのインポート
-
-ダウンロード完了後、またはローカルに存在するアセットをプロジェクトへ非対話インポートする:
-
-**製品 ID でインポート（ローカルキャッシュから自動検索）**:
-```bash
-unity cmd run myassets_import --id <productId>
-```
-
-**`.unitypackage` ファイルパスを直接指定してインポート**:
-```bash
-unity cmd run myassets_import --path "/path/to/asset.unitypackage"
-```
-
-インポート成功後、Unity の AssetDatabase が更新され、プロジェクト内にアセットが展開される。
-
-## Agent ガイドライン
-
-- **即時インポートの禁止**: `isCachedOnDisk: false` の状態で `myassets_import` を実行しないこと。必ず `myassets_status` でキャッシュ完了を確認してからインポートを呼び出す。
-- **未ログイン時のフォールバック**: `isUserLoggedIn: false` の場合は、`myassets_search` をリトライせず、`myassets_cache_list` で目的のアセットが既にキャッシュされていないか確認する。キャッシュになければユーザーにログイン状態の確認を依頼する。
-- **引数のバリデーション**: `--id` は必ず正の整数（`productId > 0`）を指定する。
+- `IsCompatible` が false なら MissingMembers を報告する。IsUserInfoReady を短時間待ち、IsUserLoggedIn が false ならキャッシュのみ利用し、必要なら Hub のログインを依頼する。
+- search は State=in_progress の間だけ 2 秒間隔、最長 65 秒で照会する。SEARCH_BUSY では先行検索の結果を流用しない。IsSuccess、SearchText、StartIndex を確認し、Items から正の ProductId を特定する。曖昧なら選択を確認する。
+- download 前に status で既存の処理を確認する。開始拒否・ErrorCode・中断・停止時は導入を止める。2〜5 秒間隔で最長 15 分、今回開始した取得のみ期限超過時に abort して状態を再確認する。
+- 今回の取得成功には State=Completed、IsInProgress=false、IsPaused=false、エラーなし、IsCachedOnDisk=true、CachedPackagePath の実在と `unity assets inspect` 成功を要求する。Cached は既存ファイル。再読み込みで追跡が切れた場合は版と内容を再確認する。
+- 導入も依頼された場合のみ、接続中なら import を使う。Success は要求の受付。展開先と `unity command console status` を確認する。閉じたプロジェクトでは `unity assets import "$path" --project-path .` が使える。
+- 成否を問わず今回起動した Editor を通常終了し、専用プロセスと PID の終了を確認する。既存 Editor は維持する。

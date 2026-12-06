@@ -20,6 +20,65 @@ namespace Lilja.MyAssets.Tests.Editor
     public sealed class MyAssetsTests
     {
         [Test]
+        public void ConcurrentSearchPreservesFirstQuery()
+        {
+            var pending = new TaskCompletionSource<MyAssetsSearchResult>();
+            var fake = new FakeMyAssetsBackend { SearchHandler = (_, __) => pending.Task };
+            using (MyAssetsClient.UseBackendForTests(fake))
+            {
+                var first = new MyAssetsQuery("first");
+                Assert.That(MyAssetsClient.StartPurchaseSearch(first).State, Is.EqualTo("in_progress"));
+                Assert.That(MyAssetsClient.StartPurchaseSearch(new MyAssetsQuery("second")).ErrorCode,
+                    Is.EqualTo("SEARCH_BUSY"));
+                pending.SetResult(MyAssetsSearchResult.Success(first, 0, Array.Empty<PurchasedAssetSummary>()));
+                Assert.That(MyAssetsClient.GetLastPurchaseSearchStatus().SearchText, Is.EqualTo("first"));
+            }
+        }
+
+        [Test]
+        public async Task SearchDeadlineCancelsWait()
+        {
+            var fake = new FakeMyAssetsBackend
+            {
+                SearchHandler = async (query, token) =>
+                {
+                    await Task.Delay(Timeout.Infinite, token);
+                    return MyAssetsSearchResult.Success(query, 0, Array.Empty<PurchasedAssetSummary>());
+                }
+            };
+            using (MyAssetsClient.UseBackendForTests(fake))
+            {
+                var result = await MyAssetsClient.SearchWithDeadline(new MyAssetsQuery(), TimeSpan.FromMilliseconds(20));
+                Assert.That(result.ErrorCode, Is.EqualTo("SEARCH_TIMEOUT"));
+            }
+        }
+
+        [Test]
+        public void DownloadRequiresFreshCacheEvidence()
+        {
+            var file = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(file, "old");
+                var attempt = new UnityAssetStoreReflectionBackend.DownloadAttempt(file);
+                Assert.That(attempt.Resolve(file), Is.EqualTo("Pending"));
+                File.WriteAllText(file, "updated");
+                Assert.That(attempt.Resolve(file), Is.EqualTo("Completed"));
+                attempt.TerminalState = "Aborted";
+                Assert.That(attempt.Resolve(file), Is.EqualTo("Aborted"));
+                attempt.TerminalState = "Error";
+                Assert.That(attempt.Resolve(file), Is.EqualTo("Error"));
+                attempt.TerminalState = "Completed";
+                File.Delete(file);
+                Assert.That(attempt.Resolve(file), Is.EqualTo("Pending"));
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+
+        [Test]
         public void RealUnityReflectionProbeResolvesCoreServices()
         {
             var probe = AssetStoreCompatibilityProbe.Probe();
@@ -377,16 +436,23 @@ namespace Lilja.MyAssets.Tests.Editor
             }
         }
 
+#if LILJA_DEPENDENCY_PIPELINE_PRESENT
         [Test]
         public void CliCommandsAreRegisteredAndDelegateToCoreClient()
         {
-#if LILJA_DEPENDENCY_PIPELINE_PRESENT
             var cliType = typeof(MyAssetsCliCommands);
             var methods = cliType.GetMethods(BindingFlags.Public | BindingFlags.Static);
             var commandNames = new HashSet<string>();
 
             foreach (var method in methods)
             {
+                foreach (var parameter in method.GetParameters())
+                {
+                    var argument = parameter.GetCustomAttribute<CliArgAttribute>();
+                    if (argument != null)
+                        Assert.That(argument.Name, Does.Not.StartWith("-"), "Pipeline adds the -- prefix.");
+                }
+
                 var attr = method.GetCustomAttribute<CliCommandAttribute>();
                 if (attr != null)
                 {
@@ -452,10 +518,17 @@ namespace Lilja.MyAssets.Tests.Editor
                 var importMissingArgs = MyAssetsCliCommands.ImportPackage(productId: 0, packagePath: "");
                 Assert.That(importMissingArgs.Success, Is.False);
             }
-#else
-            Assert.Fail("LILJA_DEPENDENCY_PIPELINE_PRESENT should be defined in the development project.");
-#endif
         }
+#else
+        [Test]
+        public void CliAssemblyIsAbsentWithoutPipeline()
+        {
+            Assert.That(UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
+                .Any(package => package.name == "com.unity.pipeline"), Is.False);
+            Assert.That(Type.GetType("Lilja.MyAssets.Editor.Pipeline.MyAssetsCliCommands, Lilja.MyAssets.Pipeline.Editor"),
+                Is.Null);
+        }
+#endif
 
         private sealed class FakeMyAssetsBackend : IMyAssetsBackend
         {

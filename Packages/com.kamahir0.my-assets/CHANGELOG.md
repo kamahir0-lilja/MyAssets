@@ -2,6 +2,13 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.2.0] - 2026-12-06
+
+- Fix Pipeline 1.0.1 option names and document Unity CLI 1.3 JSON output.
+- Limit overlapping CLI searches, cancel stalled searches and clean up on the Editor thread.
+- Distinguish existing cache entries from download results and track finalization and rejection.
+- Use the Unity 6.6 AssetPackage import API while keeping the earlier Editor fallback.
+
 ## [0.1.0] - 2026-11-02
 
 ### Added

@@ -1,7 +1,7 @@
 {
   "name": "com.kamahir0.my-assets",
   "displayName": "Lilja My Assets",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "unity": "6000.0",
   "description": "Editor bridge and optional Unity Pipeline CLI commands for searching, downloading, inspecting, and importing purchased Unity Asset Store packages.",
   "keywords": [
