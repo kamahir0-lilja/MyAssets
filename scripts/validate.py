@@ -17,6 +17,11 @@ def validate():
         errors.append("Root and package README must match")
     for assembly in PACKAGE.rglob("*.asmdef"):
         json.loads(assembly.read_text())
+    project = json.loads((ROOT / "Packages/manifest.json").read_text())["dependencies"]
+    lock = json.loads((ROOT / "Packages/packages-lock.json").read_text())["dependencies"]
+    for dependency in ("com.unity.pipeline", "com.unity.test-framework"):
+        if dependency not in project or project[dependency] != lock.get(dependency, {}).get("version"):
+            errors.append(f"Development dependency missing or out of sync: {dependency}")
     guids = {}
     for directory in [ROOT / "Assets", PACKAGE]:
         for path in directory.rglob("*"):

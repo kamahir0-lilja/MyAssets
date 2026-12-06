@@ -21,6 +21,95 @@ namespace Lilja.MyAssets.Editor.Internal
     {
         private AssetStoreCompatibilityProbe? _cachedProbe;
 
+        private readonly Dictionary<long, DownloadAttempt> _downloads = new();
+
+        private object? _observedManager;
+        private Delegate? _finalizedHandler;
+
+        // Unity removes completed operations before the next CLI poll.
+        private void ObserveDownloads(object manager)
+        {
+            if (ReferenceEquals(manager, _observedManager))
+                return;
+
+            const string name = "onDownloadFinalized";
+            if (_observedManager != null && _finalizedHandler != null)
+                AssetStoreCompatibilityProbe.FindEvent(_observedManager.GetType(), name)?
+                    .RemoveEventHandler(_observedManager, _finalizedHandler);
+
+            var finalized = AssetStoreCompatibilityProbe.FindEvent(manager.GetType(), name);
+            if (finalized?.EventHandlerType == null)
+                return;
+
+            Action<object> callback = OnDownloadFinalized;
+            _finalizedHandler = Delegate.CreateDelegate(finalized.EventHandlerType, this, callback.Method, false);
+            if (_finalizedHandler != null)
+            {
+                finalized.AddEventHandler(manager, _finalizedHandler);
+                _observedManager = manager;
+            }
+        }
+
+        private void OnDownloadFinalized(object operation)
+        {
+            var id = ConvertToInt64(AssetStoreCompatibilityProbe.GetMemberValue(operation, "productId"));
+            if (!_downloads.TryGetValue(id, out var attempt))
+                return;
+
+            var state = AssetStoreCompatibilityProbe.GetMemberValue(operation, "state")?.ToString();
+            attempt.Error = AssetStoreCompatibilityProbe.GetMemberValue(operation, "errorMessage") as string ?? "";
+            attempt.TerminalState = state switch
+            {
+                "Completed" when attempt.Error.Length == 0 => "Completed",
+                "Aborted" => "Aborted",
+                _ => "Error"
+            };
+        }
+
+        internal sealed class DownloadAttempt
+        {
+            private readonly string _path;
+            private readonly long _size;
+            private readonly DateTime _modified;
+            private readonly System.Diagnostics.Stopwatch _elapsed = System.Diagnostics.Stopwatch.StartNew();
+            internal string Error = string.Empty;
+            internal string TerminalState = string.Empty;
+
+            internal DownloadAttempt(string path)
+            {
+                _path = path;
+                if (File.Exists(path))
+                {
+                    var file = new FileInfo(path);
+                    _size = file.Length;
+                    _modified = file.LastWriteTimeUtc;
+                }
+            }
+
+            internal string Resolve(string path)
+            {
+                if (TerminalState is "Error" or "Aborted")
+                    return TerminalState;
+
+                if (File.Exists(path))
+                {
+                    var file = new FileInfo(path);
+                    if (file.Length > 0 && (TerminalState == "Completed" || path != _path ||
+                        file.Length != _size || file.LastWriteTimeUtc != _modified))
+                        return "Completed";
+                }
+
+                if (_elapsed.Elapsed >= TimeSpan.FromMinutes(15))
+                {
+                    TerminalState = "Error";
+                    Error = "No confirmed download result after 15 minutes.";
+                    return TerminalState;
+                }
+
+                return "Pending";
+            }
+        }
+
         internal AssetStoreCompatibilityProbe GetProbe(bool forceRefresh = false)
         {
             if (_cachedProbe == null || forceRefresh)
@@ -193,7 +282,7 @@ namespace Lilja.MyAssets.Editor.Internal
 
             void AttachOperationListeners(object? operation)
             {
-                if (operation == null || ReferenceEquals(capturedOperation, operation))
+                if (operation == null || capturedOperation != null)
                 {
                     return;
                 }
@@ -286,7 +375,17 @@ namespace Lilja.MyAssets.Editor.Internal
                     AttachOperationListeners(opField?.GetValue(probe.AssetStoreClientInstance));
                 }
 
-                return await tcs.Task.ConfigureAwait(false);
+                try
+                {
+                    return await tcs.Task;
+                }
+                catch (OperationCanceledException) when (capturedOperation != null)
+                {
+                    // Resume on the Editor thread before touching the Package Manager.
+                    AssetStoreCompatibilityProbe.FindMethod(capturedOperation.GetType(), "Stop", 0)?
+                        .Invoke(capturedOperation, null);
+                    throw;
+                }
             }
             finally
             {
@@ -321,12 +420,28 @@ namespace Lilja.MyAssets.Editor.Internal
 
             var probe = EnsureCompatibleProbe();
             var manager = probe.AssetStoreDownloadManagerInstance!;
+            if (!probe.GetIsUserLoggedIn())
+                return new DownloadStatusInfo(productId, false, "Error", false, false, 0, 0, 0, false,
+                    errorCode: "NOT_LOGGED_IN", errorMessage: "Sign in to the Unity Editor first.");
+
+            ObserveDownloads(manager);
+            var previous = GetDownloadStatus(productId);
+            if (previous.IsInProgress || previous.IsPaused)
+                return previous;
+
+            var attempt = new DownloadAttempt(previous.CachedPackagePath);
+            _downloads[productId] = attempt;
 
             try
             {
                 if (probe.DownloadManyMethod != null)
                 {
-                    probe.DownloadManyMethod.Invoke(manager, new object[] { new[] { productId } });
+                    if (probe.DownloadManyMethod.Invoke(manager, new object[] { new[] { productId } }) is false)
+                    {
+                        attempt.TerminalState = "Error";
+                        attempt.Error = "Unity declined the download request.";
+                        return GetDownloadStatus(productId);
+                    }
                 }
                 else if (probe.DownloadSingleMethod != null)
                 {
@@ -335,6 +450,7 @@ namespace Lilja.MyAssets.Editor.Internal
             }
             catch (TargetInvocationException ex)
             {
+                attempt.TerminalState = "Error";
                 var inner = ex.InnerException ?? ex;
                 return new DownloadStatusInfo(
                     productId: productId,
@@ -363,6 +479,7 @@ namespace Lilja.MyAssets.Editor.Internal
             }
 
             var probe = EnsureCompatibleProbe();
+            _downloads.TryGetValue(productId, out var attempt);
             var cached = GetCachedPackage(productId, refresh: false);
             var cachedPath = cached?.PackagePath ?? string.Empty;
             var cachedVersion = cached?.VersionString ?? string.Empty;
@@ -382,7 +499,7 @@ namespace Lilja.MyAssets.Editor.Internal
                     var downloadedBytes = ConvertToUInt64(AssetStoreCompatibilityProbe.GetMemberValue(operation, "m_DownloadedBytes"));
                     var totalBytes = ConvertToUInt64(AssetStoreCompatibilityProbe.GetMemberValue(operation, "m_TotalBytes"));
 
-                    if (!isInProgress && string.IsNullOrEmpty(cachedPath))
+                    if (!isInProgress && !isPaused)
                     {
                         cached = GetCachedPackage(productId, refresh: true);
                         cachedPath = cached?.PackagePath ?? string.Empty;
@@ -390,6 +507,15 @@ namespace Lilja.MyAssets.Editor.Internal
                     }
 
                     var isCached = cached != null && cached.FileExists;
+                    if (attempt != null && !isInProgress && !isPaused)
+                    {
+                        if (!string.IsNullOrEmpty(errorMsg) || stateStr == "Error")
+                            attempt.TerminalState = "Error";
+                        else if (stateStr is "Completed" or "Aborted")
+                            attempt.TerminalState = stateStr;
+
+                        stateStr = attempt.Resolve(cachedPath);
+                    }
                     return new DownloadStatusInfo(
                         productId: productId,
                         requestAccepted: true,
@@ -407,46 +533,23 @@ namespace Lilja.MyAssets.Editor.Internal
                 }
             }
 
-            if (cached == null)
+            if (cached == null || (attempt != null && attempt.TerminalState is "" or "Completed"))
             {
                 cached = GetCachedPackage(productId, refresh: true);
                 cachedPath = cached?.PackagePath ?? string.Empty;
                 cachedVersion = cached?.VersionString ?? string.Empty;
             }
 
-            if (cached != null && cached.FileExists)
-            {
-                var fileSize = File.Exists(cachedPath) ? (ulong)Math.Max(0L, new FileInfo(cachedPath).Length) : 0UL;
-                return new DownloadStatusInfo(
-                    productId: productId,
-                    requestAccepted: true,
-                    state: "Completed",
-                    isInProgress: false,
-                    isPaused: false,
-                    progress: 1f,
-                    downloadedBytes: fileSize,
-                    totalBytes: fileSize,
-                    isCachedOnDisk: true,
-                    cachedPackagePath: cachedPath,
-                    cachedVersion: cachedVersion,
-                    errorCode: string.Empty,
-                    errorMessage: string.Empty);
-            }
+            var exists = cached?.FileExists == true && File.Exists(cachedPath);
+            var state = attempt?.Resolve(cachedPath) ?? (exists ? "Cached" : "None");
+            var size = exists ? (ulong)new FileInfo(cachedPath).Length : 0UL;
+            var complete = state == "Completed";
+            if (complete && attempt != null)
+                attempt.TerminalState = state;
 
-            return new DownloadStatusInfo(
-                productId: productId,
-                requestAccepted: false,
-                state: "None",
-                isInProgress: false,
-                isPaused: false,
-                progress: 0f,
-                downloadedBytes: 0UL,
-                totalBytes: 0UL,
-                isCachedOnDisk: false,
-                cachedPackagePath: string.Empty,
-                cachedVersion: string.Empty,
-                errorCode: string.Empty,
-                errorMessage: string.Empty);
+            return new DownloadStatusInfo(productId, attempt != null && state != "Error", state, state == "Pending",
+                false, complete ? 1f : 0f, complete ? size : 0, size, exists, cachedPath, cachedVersion,
+                state == "Error" ? "DOWNLOAD_ERROR" : string.Empty, attempt?.Error);
         }
 
         public bool AbortDownload(long productId)
@@ -462,7 +565,21 @@ namespace Lilja.MyAssets.Editor.Internal
                 return false;
             }
 
+            var operation = InvokeWithNullableLong(probe.GetDownloadOperationMethod!,
+                probe.AssetStoreDownloadManagerInstance, productId);
+            if (operation == null)
+            {
+                if (_downloads.TryGetValue(productId, out var pending) && pending.TerminalState == "")
+                {
+                    pending.TerminalState = "Error";
+                    pending.Error = "No active Unity operation to abort. Check the cache before retrying.";
+                }
+                return false;
+            }
+
             InvokeWithNullableLong(probe.AbortDownloadMethod, probe.AssetStoreDownloadManagerInstance, productId);
+            if (_downloads.TryGetValue(productId, out var attempt))
+                attempt.TerminalState = "Aborted";
             return true;
         }
 
@@ -493,7 +610,7 @@ namespace Lilja.MyAssets.Editor.Internal
                 }
                 else
                 {
-                    AssetDatabase.ImportPackage(cached.PackagePath, interactive);
+                    ImportLocalFile(cached.PackagePath, interactive);
                 }
 
                 return ImportPackageResult.Succeeded(
@@ -550,7 +667,7 @@ namespace Lilja.MyAssets.Editor.Internal
 
             try
             {
-                AssetDatabase.ImportPackage(fullPath, interactive);
+                ImportLocalFile(fullPath, interactive);
                 return ImportPackageResult.Succeeded(
                     productId: 0L,
                     title: Path.GetFileNameWithoutExtension(fullPath),
@@ -567,6 +684,15 @@ namespace Lilja.MyAssets.Editor.Internal
                     errorCode: "IMPORT_FAILED",
                     message: $"Failed to import '{fullPath}': {ex.Message}");
             }
+        }
+
+        private static void ImportLocalFile(string path, bool interactive)
+        {
+#if UNITY_6000_6_OR_NEWER
+            UnityEditor.AssetPackage.Package.Import(path, interactive);
+#else
+            AssetDatabase.ImportPackage(path, interactive);
+#endif
         }
 
         private AssetStoreCompatibilityProbe EnsureCompatibleProbe()

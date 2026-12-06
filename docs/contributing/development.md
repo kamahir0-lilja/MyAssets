@@ -9,7 +9,12 @@ Status: Active
 
 ```sh
 python3 scripts/validate.py
-python3 scripts/run_unity.py --timeout 480 -- unity test . --mode EditMode --timeout 420 --output artifacts/editmode.xml -- -nographics -logFile artifacts/editmode-editor.log
+mkdir -p artifacts
+# macOS。別の環境では UNITY_EDITOR に該当バージョンの実行ファイルを指定
+UNITY_EDITOR="/Applications/Unity/Hub/Editor/6000.6.12f1/Unity.app/Contents/MacOS/Unity"
+python3 scripts/run_unity.py --timeout 480 -- "$UNITY_EDITOR" -batchmode -nographics \
+  -projectPath "$PWD" -runTests -testPlatform EditMode \
+  -testResults "$PWD/artifacts/editmode.xml" -logFile "$PWD/artifacts/editmode-editor.log"
 python3 scripts/check_results.py artifacts/editmode.xml
 ```
 

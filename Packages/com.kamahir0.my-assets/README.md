@@ -22,13 +22,13 @@ Unity Editor 内部の Asset Store 管理機能（My Assets）を C# および U
 Unity 6000.0 以上を対象とします。Package Manager の **Add package from disk** から `Packages/com.kamahir0.my-assets/package.json` を選択するか、Git URL で導入します。
 
 ```text
-https://github.com/kamahir0-lilja/MyAssets.git?path=/Packages/com.kamahir0.my-assets
+https://github.com/kamahir0-lilja/MyAssets.git?path=/Packages/com.kamahir0.my-assets#v0.2.0
 ```
 
 Unity CLI からカスタムコマンド（`unity command myassets_*`）を利用する場合は、対象プロジェクトに `com.unity.pipeline` を導入してください。
 
 ```sh
-unity pipeline install --project-path /path/to/MyProject
+unity pipeline install --project-path /path/to/MyProject --version 1.0.1 --no-skill
 ```
 
 ## C# からの使用例（Core 層）
@@ -65,46 +65,54 @@ public static class MyAssetsExample
             }
         }
 
-        // 4. ダウンロード開始・状態確認・インポート
-        var dl = MyAssetsClient.StartDownload(123456);
-        var status = MyAssetsClient.GetDownloadStatus(123456);
-        if (status.IsCachedOnDisk)
+        // 4. 検索結果を確認し、選んだ製品だけを取得する
+        if (!searchResult.IsSuccess || searchResult.Items.Count != 1) return;
+        var product = searchResult.Items[0];
+        if (product.IsDownloaded) return;
+        var status = MyAssetsClient.StartDownload(product.ProductId);
+        var deadline = System.DateTime.UtcNow.AddMinutes(15);
+        while (status.IsInProgress && System.DateTime.UtcNow < deadline)
         {
-            var importResult = MyAssetsClient.ImportPackage(123456, interactive: false);
-            Debug.Log($"Import success={importResult.Success}: {importResult.PackagePath}");
+            await Task.Delay(2000, ct);
+            status = MyAssetsClient.GetDownloadStatus(product.ProductId);
         }
+        Debug.Log($"{status.State}: {status.ErrorMessage}");
     }
 }
 ```
 
-## Unity CLI からの使用例（Pipeline 層）
+## Unity CLI 1.3 / Pipeline 1.0.1
 
-`com.unity.pipeline` 導入済みの Editor に対して、`unity command` から以下のコマンドを実行できます。
+同じ Editor に接続し、対象プロジェクトのルートで実行します。以下は各操作の例です。製品 ID は検索結果から選び、進捗確認と中断は必要な場合だけ実行します。
 
 ```sh
-# 内部 API・ログイン状態・キャッシュパスの診断
-unity command myassets_diagnose
-
-# ローカルキャッシュ済み .unitypackage の一覧・キーワード検索（オフライン可）
-unity command myassets_cache_list --query "fantasy"
-
-# 購入済み My Assets の検索（非同期検索の開始、およびステータス取得）
-unity command myassets_search --query "fantasy" --offset 0 --limit 25
-unity command myassets_search_status
-
-# 製品 ID を指定してダウンロード開始・進捗確認・中断
-unity command myassets_download --id 123456
-unity command myassets_status --id 123456
-unity command myassets_abort --id 123456
-
-# ダウンロード済みアセットのインポート（製品 ID または .unitypackage パス指定）
-unity command myassets_import --id 123456
-unity command myassets_import --path "/path/to/package.unitypackage"
+unity command --project-path . --query myassets
+unity command --project-path . --json myassets_diagnose
+unity command --project-path . --json myassets_cache_list -- --query "fantasy"
+unity command --project-path . --json myassets_search -- --query "fantasy" --offset 0 --limit 25
+unity command --project-path . --json myassets_search_status
+unity command --project-path . --json myassets_download -- --id 123456
+unity command --project-path . --json myassets_status -- --id 123456
+unity command --project-path . --json myassets_abort -- --id 123456
+unity command --project-path . --json myassets_import -- --id 123456
+unity command --project-path . --json myassets_import -- --path "/path/to/package.unitypackage"
 ```
+
+- Hub にログインして Editor を起動し、IsCompatible と IsUserLoggedIn を確認します。未ログイン時もキャッシュを照会できます。
+- 検索中は State=in_progress。約2秒ごとに status を照会し、IsSuccess と Items を確認します。CLI の検索期限は60秒、重複要求は SEARCH_BUSY です。
+- Cached は既存ファイル、Pending は取得の確定待ちです。今回の成功は Completed、IsCachedOnDisk、実ファイル、エラーなし、進行・一時停止なしを確認してください。ドメインリロードで履歴は消えます。更新前の版が残る場合があります。
+- 取得の監視は最長15分を目安にし、期限切れ時は自分で開始した操作だけを中断します。C# の監視をキャンセルするだけでは転送は止まりません。
+- `unity assets inspect` で内容を確認します。import の Success は呼び出し受付を表します。展開先と Console も確認してください。閉じたプロジェクトへの単独導入は `unity assets import file.unitypackage --project-path .` を使えます。
 
 ## AI Agent 用 Skill
 
-AI エージェントが Unity CLI 経由で本パッケージのコマンド群（診断・検索・DL・インポート・フォールバック判断）を自律実行するためのスキル定義を [skills/unity-my-assets/SKILL.md](skills/unity-my-assets/SKILL.md) で同梱・公開しています。
+別の PC では Git を用意し、次のコマンドでパッケージと同じ版のスキルを取得します。
+
+```sh
+git clone --depth 1 --branch v0.2.0 https://github.com/kamahir0-lilja/MyAssets.git
+```
+
+[skills/unity-my-assets](skills/unity-my-assets/SKILL.md) フォルダーを使用するエージェントのスキルディレクトリにコピーします。Codex では `~/.codex/skills/unity-my-assets/SKILL.md`、Gemini では `~/.gemini/config/skills/unity-my-assets/SKILL.md` となる配置です。エージェントを再起動し、対象 PC の Unity Hub に購入時のアカウントでログインしてください。
 
 ## 開発と検証
 
@@ -112,7 +120,12 @@ AI エージェントが Unity CLI 経由で本パッケージのコマンド群
 
 ```sh
 python3 scripts/validate.py
-python3 scripts/run_unity.py --timeout 480 -- unity test . --mode EditMode --timeout 420 --output artifacts/editmode.xml -- -nographics -logFile artifacts/editmode-editor.log
+mkdir -p artifacts
+# macOS。別の環境では UNITY_EDITOR に該当バージョンの実行ファイルを指定
+UNITY_EDITOR="/Applications/Unity/Hub/Editor/6000.6.12f1/Unity.app/Contents/MacOS/Unity"
+python3 scripts/run_unity.py --timeout 480 -- "$UNITY_EDITOR" -batchmode -nographics \
+  -projectPath "$PWD" -runTests -testPlatform EditMode \
+  -testResults "$PWD/artifacts/editmode.xml" -logFile "$PWD/artifacts/editmode-editor.log"
 python3 scripts/check_results.py artifacts/editmode.xml
 ```
 

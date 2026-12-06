@@ -7,7 +7,7 @@ namespace Lilja.MyAssets.Editor.Pipeline
 {
     /// <summary>
     /// Unity CLI (<c>com.unity.pipeline</c>) command adapters that expose <see cref="MyAssetsClient"/>
-    /// operations to <c>unity cmd</c>.
+    /// operations to <c>unity command</c>.
     /// </summary>
     public static class MyAssetsCliCommands
     {
@@ -42,9 +42,9 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static CachedPackageListResponse ListCachedPackages(
-            [CliArg("--query", "Optional case-insensitive filter matched against title, path, version, or product ID.")]
+            [CliArg("query", "Optional case-insensitive filter matched against title, path, version, or product ID.")]
             string query = "",
-            [CliArg("--refresh", "Rescan local Asset Store cache directories before listing.")]
+            [CliArg("refresh", "Rescan local Asset Store cache directories before listing.")]
             bool refresh = true)
         {
             var items = MyAssetsClient.ListCachedPackages(query, refresh);
@@ -62,11 +62,11 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static MyAssetsSearchResult SearchPurchases(
-            [CliArg("--query", "Search text filter.")]
+            [CliArg("query", "Search text filter.")]
             string query = "",
-            [CliArg("--offset", "Zero-based pagination start index.")]
+            [CliArg("offset", "Zero-based pagination start index.")]
             int offset = 0,
-            [CliArg("--limit", "Maximum number of results to return (1-500).")]
+            [CliArg("limit", "Maximum number of results to return (1-500).")]
             int limit = 25)
         {
             var queryArgs = new MyAssetsQuery(query, offset, limit);
@@ -89,7 +89,7 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static DownloadStatusInfo StartDownload(
-            [CliArg("--id", "Asset Store product ID (positive integer).", Required = true)]
+            [CliArg("id", "Asset Store product ID (positive integer).", Required = true)]
             long productId = 0)
         {
             return MyAssetsClient.StartDownload(productId);
@@ -101,7 +101,7 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static DownloadStatusInfo GetDownloadStatus(
-            [CliArg("--id", "Asset Store product ID (positive integer).", Required = true)]
+            [CliArg("id", "Asset Store product ID (positive integer).", Required = true)]
             long productId = 0)
         {
             return MyAssetsClient.GetDownloadStatus(productId);
@@ -113,7 +113,7 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static AbortDownloadResponse AbortDownload(
-            [CliArg("--id", "Asset Store product ID (positive integer).", Required = true)]
+            [CliArg("id", "Asset Store product ID (positive integer).", Required = true)]
             long productId = 0)
         {
             var aborted = MyAssetsClient.AbortDownload(productId);
@@ -130,11 +130,11 @@ namespace Lilja.MyAssets.Editor.Pipeline
             MainThreadRequired = true,
             Tags = new[] { "myassets", "assetstore" })]
         public static ImportPackageResult ImportPackage(
-            [CliArg("--id", "Asset Store product ID to import from the local cache.")]
+            [CliArg("id", "Asset Store product ID to import from the local cache.")]
             long productId = 0,
-            [CliArg("--path", "Direct filesystem path to a .unitypackage file.")]
+            [CliArg("path", "Direct filesystem path to a .unitypackage file.")]
             string packagePath = "",
-            [CliArg("--interactive", "Open Unity's interactive package import dialog instead of importing silently.")]
+            [CliArg("interactive", "Open Unity's interactive package import dialog instead of importing silently.")]
             bool interactive = false)
         {
             if (!string.IsNullOrWhiteSpace(packagePath))

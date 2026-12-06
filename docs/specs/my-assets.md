@@ -2,14 +2,14 @@
 
 Status: Adopted
 
-対象: `com.kamahir0.my-assets` 0.1.0 / Unity 6000.0 以上。
+対象: `com.kamahir0.my-assets` 0.2.0 / Unity 6000.0 以上。
 開発用 Editor は `ProjectSettings/ProjectVersion.txt` を参照。`com.unity.pipeline` は任意連携（導入時のみ CLI コマンドを有効化）。
 
 ## 利用シナリオ
 
 1. AI エージェントや開発者が `MyAssetsClient.Diagnose()` または `unity command myassets_diagnose` を実行し、現在の Unity Editor で内部 Asset Store サービスが解決可能か、ログイン状態、キャッシュパスを確認する。
-2. オフラインまたは未ログイン状態でも、`MyAssetsClient.ListCachedPackages("fantasy")` または `unity command myassets_cache_list --query fantasy` でローカルにダウンロード済みの `.unitypackage` 一覧を検索・確認する。
-3. ログイン済みの Editor で `MyAssetsClient.SearchPurchasesAsync(new MyAssetsQuery("fantasy", 0, 20))` または `unity command myassets_search --query fantasy` を実行し、購入済み My Assets 一覧と各アセットのダウンロード済み・インポート済み状態を取得する。
+2. オフラインまたは未ログイン状態でも、`MyAssetsClient.ListCachedPackages("fantasy")` または `unity command myassets_cache_list -- --query fantasy` でローカルにダウンロード済みの `.unitypackage` 一覧を検索・確認する。
+3. ログイン済みの Editor で `MyAssetsClient.SearchPurchasesAsync(new MyAssetsQuery("fantasy", 0, 20))` または `unity command myassets_search -- --query fantasy` を実行し、購入済み My Assets 一覧と各アセットのダウンロード済み・インポート済み状態を取得する。
 4. 製品 ID を指定して `MyAssetsClient.StartDownload(productId)` / `GetDownloadStatus(productId)` / `AbortDownload(productId)`（または対応する CLI コマンド）でダウンロード開始・進捗確認・中断を行う。
 5. ダウンロード済みの製品 ID または `.unitypackage` ファイルパスを指定し、`MyAssetsClient.ImportPackage(productId)` / `ImportPackageFile(path)`（または `unity command myassets_import`）で非対話インポートを実行する。
 
@@ -19,14 +19,16 @@ Status: Adopted
 | --- | --- | --- |
 | MA-DIAG-001 | `AssetStoreCompatibilityProbe` と `MyAssetsClient.Diagnose()` は Unity 6 の内部型と `ServicesContainer` サービス解決可否を検査し、例外を投げずに診断結果を返す | RealUnityReflectionProbeResolvesCoreServices / DiagnoseReportsBackendState |
 | MA-CACHE-001 | `ListCachedPackages` / `GetCachedPackage` はローカル情報を再走査し、キーワードによる部分一致フィルタと `productId` 昇順ソートを行い、未ログイン時でも動作する | ListCachedPackagesFiltersAndSortsDeterministically / GetCachedPackageReturnsMatchingEntryOrNull |
-| MA-SEARCH-001 | `SearchPurchasesAsync` は `startIndex >= 0`・`limit > 0` を検証し、購入情報にローカルキャッシュ・インポート状態を結合して返す | SearchPurchasesValidatesArgumentsAndCombinesLocalStatus |
+| MA-SEARCH-001 | `SearchPurchasesAsync` は `startIndex >= 0`・`1 <= limit <= 500` を検証し、購入情報にローカルキャッシュ・インポート状態を結合して返す | SearchPurchasesValidatesArgumentsAndCombinesLocalStatus |
 | MA-SEARCH-002 | `SearchPurchasesAsync` は未ログインや API エラー時にハングせず構造化エラー（`IsSuccess = false`）を返し、CancellationToken 取消時は進行中検索を停止して `OperationCanceledException` で完了する | SearchPurchasesReturnsStructuredErrorWhenNotLoggedIn / SearchPurchasesCancellationStopsOperation |
 | MA-DL-001 | `StartDownload` / `GetDownloadStatus` は正の `productId` を検証し、ダウンロード開始要求と進捗・状態・キャッシュ有無を返す | StartDownloadAndStatusTrackProgressAndCompletion |
 | MA-DL-002 | `AbortDownload` は正の `productId` に対して中断要求を送り、進行中操作がない場合は `false` を返す | AbortDownloadCancelsActiveOperation |
-| MA-IMPORT-001 | `ImportPackage(productId)` はインポート前にローカルキャッシュを走査し、未ダウンロードまたはファイル欠損時は例外ではなく `not_downloaded` エラー結果を返す。存在する場合は非対話インストールを実行する | ImportPackageRequiresDownloadedFileAndInstallsWhenPresent |
+| MA-IMPORT-001 | `ImportPackage(productId)` はインポート前にローカルキャッシュを走査し、未ダウンロードまたはファイル欠損時は例外ではなく `PACKAGE_NOT_DOWNLOADED` エラー結果を返す。存在する場合は非対話インストールを実行する | ImportPackageRequiresDownloadedFileAndInstallsWhenPresent |
 | MA-IMPORT-002 | `ImportPackageFile(packagePath)` は空パス・存在しないファイル・`.unitypackage` 以外の拡張子を拒否し、有効なファイルのみインポートする | ImportPackageFileValidatesExtensionAndExistence |
-| MA-CLI-001 | `Lilja.MyAssets.Editor` は `com.unity.pipeline` への参照を持たず、Pipeline 層（`Lilja.MyAssets.Pipeline.Editor`）のみが `versionDefines` で `com.unity.pipeline` を参照する | CoreAssemblyDoesNotReferencePipeline |
+| MA-CLI-001 | `Lilja.MyAssets.Editor` は `com.unity.pipeline` への参照を持たず、Pipeline 層（`Lilja.MyAssets.Pipeline.Editor`）のみが `versionDefines` で `com.unity.pipeline` を参照する | CoreAssemblyDoesNotReferencePipeline / CliAssemblyIsAbsentWithoutPipeline |
 | MA-CLI-002 | `MyAssetsCliCommands` は診断・キャッシュ一覧・購入検索・ダウンロード開始・ステータス確認・ダウンロード中断・インポートの `[CliCommand]` を公開し、Core 層と同じ契約で JSON シリアライズ可能な結果を返す | CliCommandsAreRegisteredAndDelegateToCoreClient |
+| MA-SEARCH-003 | CLI 検索中の別の開始要求は SEARCH_BUSY を返し、元の照会を保持する。60秒で待機を取り消す | ConcurrentSearchPreservesFirstQuery / SearchDeadlineCancelsWait |
+| MA-DL-003 | myassets_status は既存ファイルだけなら Cached、取得後に新規・更新ファイルまたは成功イベントを確認した場合だけ Completed。中断・失敗・未更新を成功にしない | DownloadRequiresFreshCacheEvidence |
 
 ## 公開 API
 
